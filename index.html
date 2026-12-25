@@ -196,7 +196,8 @@ function activeEffects(){
   for(const [key,label] of [["fire","Огненный доспех · +3 к броне"],["potion","Зелье защиты · +1 к броне"]]){
     if(active[key])section.append(effectRow(label,()=>{delete armor.activeArmor[key];changed("Снят эффект: "+label);render();}));
   }
-  for(const [key,label] of Object.entries(journalState.effects)){
+  for(const [key,effect] of Object.entries(journalState.effects)){
+    const label=typeof effect==="string"?effect:effect.label;
     section.append(effectRow(label,()=>{delete journalState.effects[key];changed("Снят эффект: "+label);render();}));
   }
   if(section.childElementCount===1)section.append(element("p","Активных эффектов нет."));
@@ -532,7 +533,7 @@ function currencyRow(entry){
   row.className="quick-row";controls.className="chips";
   const title=element("div"),amount=element("strong",entry.values["Баланс"]+" г");amount.className="currency-amount";title.append(element("strong",entry.title),amount);
   controls.append(action("Отдать",()=>currencyDialog(entry,false)),action("Получить",()=>currencyDialog(entry,true)));
-  controls.append(action("🔧",()=>edit(entry)),deleteControl(entry));row.append(title,controls);return row;
+  controls.append(action("🔧",()=>edit(entry)));if(!isProtectedEntry(entry))controls.append(deleteControl(entry));row.append(title,controls);return row;
 }
 function currencyDialog(entry,receive){
   const title=receive?"Получить":"Отдать",dialog=element("dialog"),form=element("form");
@@ -563,13 +564,26 @@ function setArmorEffect(key){
   return true;
 }
 function armorSummary(){
-  const armor=equippedArmor(),row=element("section"),sources=element("div");
-  row.className="quick-row";sources.className="chips";
+  const armor=equippedArmor(),row=element("section"),sources=[];
+  row.className="quick-row";
   const active=armor?.activeArmor||{};
-  const bonus=(armor?1:0)+(active.fire?3:0)+(active.potion?1:0);
+  let bonus=0;
+  for(const item of entries.filter(entry=>entry.sheet===4&&entry.category==="Экипировано")){
+    const value=item.values["Бонус брони"];
+    const amount=value===undefined&&item===armor?1:validated(String(value??"0"),0)??0;
+    if(amount){bonus+=amount;sources.push(item.title+" +"+amount);}
+  }
+  if(active.fire){bonus+=3;sources.push("Доспех +3");}
+  if(active.potion){bonus+=1;sources.push("Зелье +1");}
+  for(const effect of Object.values(journalState.effects)){
+    if(typeof effect!=="object"||!effect)continue;
+    const amount=validated(String(effect.armorBonus??"0"),0)??0;
+    if(amount){bonus+=amount;sources.push(effect.label+" +"+amount);}
+  }
+  if(!bonus)return null;
   const title=element("div");title.append(element("strong","Бонус брони: +"+bonus));
-  if(armor)title.append(element("small","Комплект +1"+(active.fire?" · Доспех +3":"")+(active.potion?" · Зелье +1":"")));
-  row.append(title,sources);return row;
+  title.append(element("small",sources.join(" · ")));
+  row.append(title);return row;
 }
 function effectItemRow(entry){
   const details=element("details"),summary=element("summary",entry.title),controls=element("div"),status=element("small");
@@ -580,7 +594,7 @@ function effectItemRow(entry){
   controls.append(action("−",()=>update(Math.max(0,Number(quantity.value)-1))),action("+",()=>update(Number(quantity.value)+1)),quantity,element("small","шт."));
   details.append(summary,controls);
   const description=(entry.values["Эффект"]||entry.title).trim();
-  details.append(action("Использовать",()=>{const count=validated(quantity.value,0),key="item:"+entry.id;if(!count){status.textContent="Предмет закончился.";return;}if(journalState.effects[key]){status.textContent="Этот эффект уже действует.";return;}entry.values["Количество"]=String(count-1);quantity.value=entry.values["Количество"];journalState.effects[key]=description;changed("Использовано: "+entry.title+" · активен эффект: "+description);status.textContent="Использовано · эффект активен · осталось "+quantity.value+" шт.";},"primary"));
+   details.append(action("Использовать",()=>{const count=validated(quantity.value,0),key="item:"+entry.id;if(!count){status.textContent="Предмет закончился.";return;}if(journalState.effects[key]){status.textContent="Этот эффект уже действует.";return;}entry.values["Количество"]=String(count-1);quantity.value=entry.values["Количество"];journalState.effects[key]={label:description,armorBonus:validated(String(entry.values["Бонус брони"]??"0"),0)??0};changed("Использовано: "+entry.title+" · активен эффект: "+description);status.textContent="Использовано · эффект активен · осталось "+quantity.value+" шт.";},"primary"));
   for(const [key,value] of Object.entries(entry.values))if(key!=="Количество"&&value)details.append(element("p",key+"\n"+value));
   details.append(status,entryActions(entry));return details;
 }
@@ -659,7 +673,8 @@ function sellItem(entry){
   document.body.append(dialog);dialog.showModal();input.focus();
 }
 
-function entryActions(entry){const row=element("div");row.className="entry-actions";if(sellable(entry))row.append(sellControl(entry));row.append(action("🔧",()=>edit(entry)),deleteControl(entry));return row;}
+function isProtectedEntry(entry){return entry.sheet===0&&entry.category==="Характеристики"&&statNames.includes(entry.title)||entry.sheet===5&&entry.category==="Валюта"&&entry.title==="Солонка Земли"&&entry.values["Баланс"]!==undefined;}
+function entryActions(entry){const row=element("div");row.className="entry-actions";if(sellable(entry))row.append(sellControl(entry));row.append(action("🔧",()=>edit(entry)));if(!isProtectedEntry(entry))row.append(deleteControl(entry));return row;}
 function deleteControl(entry){
   const button=action("×",()=>confirmDeletion(entry),"delete-line");
   button.setAttribute("aria-label","Удалить запись: "+entry.title);
@@ -844,7 +859,7 @@ function editCharacter(){
 function render(){
   mode="page";editId=null;setup(pageName(sheet));updateUndo();
   if(sheet===8){historyPage();return;}
-  if(sheet===9){paper.append(armorSummary(),activeEffects(),resistancesPage());return;}
+  if(sheet===9){const armor=armorSummary();if(armor)paper.append(armor);paper.append(activeEffects(),resistancesPage());return;}
   if(sheet===0)paper.append(characterHeader());
 
   if(sheet===3)paper.append(alchemyTop());
@@ -909,7 +924,9 @@ function categoryTextColor(hex){const rgb=hex.match(/[0-9a-f]{2}/gi)?.map(part=>
 function manageCategory(createNew){
   const dialog=element("dialog"),form=element("form"),name=element("input"),color=element("input"),selected=group;
   const old=!createNew&&selected?selected:null;
+   const protectedCategory=old&&entries.some(entry=>entry.sheet===sheet&&entry.category===old&&isProtectedEntry(entry));
   name.required=true;name.value=old||"";color.type="color";color.value=journalState.categoryColors[sheet+":"+old]||"#8b6649";
+   if(protectedCategory)name.readOnly=true;
   form.append(element("h2",old?"Категория":"Новая категория"),labeled("Название",name),labeled("Цвет категории",color));
   const save=element("button","Сохранить");save.className="primary";
   form.onsubmit=event=>{event.preventDefault();const title=name.value.trim();if(!title||pageGroups(sheet).includes(title)&&title!==old)return;
@@ -919,7 +936,7 @@ function manageCategory(createNew){
     if(old&&old!==title)delete journalState.categoryColors[sheet+":"+old];journalState.categoryColors[sheet+":"+title]=color.value;
     changed(old?"Переименована категория":"Добавлена категория");dialog.close();render();};
   form.append(save,action("Отмена",()=>dialog.close()));
-  if(old)form.append(action("Удалить категорию",()=>{const destination=pageGroups(sheet).find(item=>item!==old)||"";
+   if(old&&!protectedCategory)form.append(action("Удалить категорию",()=>{const destination=pageGroups(sheet).find(item=>item!==old)||"";
     for(const entry of entries)if(entry.sheet===sheet&&entry.category===old)entry.category=destination;
     journalState.groupOverrides||={};journalState.groupOverrides[sheet]=(journalState.groupOverrides[sheet]??groups[sheet]??[]).filter(item=>item!==old);journalState.customGroups[sheet]=(journalState.customGroups[sheet]||[]).filter(item=>item!==old);
     delete journalState.categoryColors[sheet+":"+old];group=destination;changed("Удалена категория: "+old);dialog.close();render();}));
@@ -974,7 +991,7 @@ window.bookSaved=(saved,error)=>{
 function changed(description){const previous=committed;noteChanges(description);journalState.undoStack||=[];journalState.undoStack.push(previous);if(journalState.undoStack.length>25)journalState.undoStack.shift();revision++;committed=stateSnapshot();updateUndo();byId("status").textContent="Сохраняю…";}
 function labeled(title,control){const label=element("label",title);label.append(control);return label;}
 function confirmDeletion(entry){
-  if(entry.sheet===0&&entry.category==="Характеристики"&&statNames.includes(entry.title))return;
+  if(isProtectedEntry(entry))return;
   const dialog=element("dialog");
   const buttons=element("div");buttons.className="chips";
   buttons.append(action("Отмена",()=>dialog.close()),action("Удалить запись",()=>{
@@ -997,11 +1014,19 @@ function edit(original){
   if(page>=defaultNames.length)categories.unshift("");
   if(original?.category&&!categories.includes(original.category))categories.push(original.category);
   for(const name of categories){const option=element("option",name||"Без категории");option.value=name;category.append(option);}
-  category.setAttribute("aria-label","Категория");category.value=original?.category??(categories.includes(group)?group:categories[0]??"");
+   category.setAttribute("aria-label","Категория");category.value=original?.category??(categories.includes(group)?group:categories[0]??"");
+   const protectedRow=original&&isProtectedEntry(original);
+   if(protectedRow){title.readOnly=true;category.disabled=true;kind.disabled=true;}
   function renderFields(){
     body.replaceChildren();
     if(kind.value==="pool"){const recovery=element("select");for(const [id,label] of [["none","Не восстанавливается"],["time","По времени · полный запас за 8 ч"],["rest","После отдыха · 4 или 8 ч"]]){const option=element("option",label);option.value=id;recovery.append(option);}recovery.value=values["Режим восстановления"]??original?.recoveryMode??(original?.sheet===1&&original?.category==="Общий запас"?"time":"none");values["Режим восстановления"]=recovery.value;recovery.onchange=()=>{values["Режим восстановления"]=recovery.value;};body.append(labeled("Восстановление",recovery));}
     if(kind.value==="effect"){const effect=element("textarea");effect.value=values["Эффект"]||"";effect.placeholder="Какой эффект появится после использования";effect.oninput=()=>{values["Эффект"]=effect.value;};body.append(labeled("Эффект после использования",effect));}
+     if(kind.value==="effect"||page===4&&category.value==="Экипировано"){
+       const armor=numeric("Бонус брони",values["Бонус брони"]??"",0);
+       armor.placeholder="Нет бонуса";
+       armor.oninput=()=>{values["Бонус брони"]=armor.value;};
+       body.append(labeled("Бонус брони",armor));
+     }
     if(kind.value==="resistance"){const type=element("input");type.value=values["Тип сопротивления"]||"";type.oninput=()=>{values["Тип сопротивления"]=type.value;};body.append(labeled("Тип сопротивления",type));const input=numeric("Сопротивление, %",values["Сопротивление, %"]??"0",0);input.max="100";input.oninput=()=>{values["Сопротивление, %"]=input.value;};body.append(labeled("Сопротивление, %",input));}
     if((original&&isSpellBracelet(original))||(page===4&&/^Браслет с кольцом$/i.test(title.value.trim()))){
       const percent=numeric(spellBonusField,values[spellBonusField]??braceletBonus(original),0);
@@ -1018,7 +1043,7 @@ function edit(original){
       type.onchange=()=>{values["Тип ингредиентов"]=type.value;};
       body.append(labeled("Тип ингредиентов",type));
     }
-    for(const key of new Set([...fields(page,category.value).filter(key=>!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key)),"Состав и свойства",...Object.keys(values).filter(key=>values[key]&&key!=="Тип ингредиентов"&&key!=="Режим восстановления"&&key!=="Эффект"&&key!==spellBonusField&&key!=="Сопротивление, %"&&key!=="Тип сопротивления"&&!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key))])){
+     for(const key of new Set([...fields(page,category.value).filter(key=>!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key)),"Состав и свойства",...Object.keys(values).filter(key=>values[key]&&key!=="Бонус брони"&&key!=="Тип ингредиентов"&&key!=="Режим восстановления"&&key!=="Эффект"&&key!==spellBonusField&&key!=="Сопротивление, %"&&key!=="Тип сопротивления"&&!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key))])){
       const input=element("textarea");input.value=values[key]||"";input.oninput=()=>{values[key]=input.value;};body.append(labeled(key,input));
     }
   }
@@ -1041,7 +1066,7 @@ function edit(original){
     finally{showImages();submit.disabled=false;picker.value="";}
   };
   const actions=element("div");actions.className="edit-actions";actions.append(submit,action("Отмена",render));
-  if(original)actions.append(action("Удалить",()=>confirmDeletion(original)));
+   if(original&&!protectedRow)actions.append(action("Удалить",()=>confirmDeletion(original)));
   form.append(labeled("Название",title),labeled("Категория",category),labeled("Тип записи",kind),body,labeled("Скриншоты",picker),attachments,actions);
   form.onsubmit=event=>{
     event.preventDefault();const text=title.value.trim();if(!text){title.focus();return;}
@@ -1051,6 +1076,11 @@ function edit(original){
       values["Собрано"]=String(gathered);values["Варки"]=String(remaining);
     }
     if(kind.value==="resistance"){const percent=validated(String(values["Сопротивление, %"]??"0"),0);if(percent===null||percent>100){byId("status").textContent="Укажи сопротивление от 0 до 100%.";return;}values["Сопротивление, %"]=String(percent);}
+     if(kind.value==="effect"||page===4&&category.value==="Экипировано"){
+       const raw=String(values["Бонус брони"]??"").trim();
+       if(raw){const amount=validated(raw,0);if(amount===null){byId("status").textContent="Бонус брони должен быть целым числом от нуля.";return;}values["Бонус брони"]=String(amount);}
+       else delete values["Бонус брони"];
+     }else delete values["Бонус брони"];
     if(kind.value==="count"||kind.value==="effect"||kind.value==="pool"){const keys=kind.value==="count"?[countKey]:kind.value==="effect"?["Количество"]:["Текущий запас",...(values["Максимум"]!==undefined&&String(values["Максимум"]).trim()!==""?["Максимум"]:[])];for(const key of keys){const number=validated(String(values[key]??"0"),0);if(number===null){byId("status").textContent="Количество должно быть целым числом от нуля.";return;}values[key]=String(number);}}
     if(isSpellBracelet(original||{sheet:page,title:text,values})&&values[spellBonusField]!==undefined&&/^\s*\d{1,3}\s*(?:%|процент(?:ов|а)?)\s*(?:туда-сюда)?\.?\s*$/i.test(values["Заметки"]||""))delete values["Заметки"];
     if(kind.value==="count"||kind.value==="effect"){delete values["Текущий запас"];delete values["Максимум"];for(const key of ["Количество","Количество бобов","Количество душ"])if(key!==(kind.value==="effect"?"Количество":countKey))delete values[key];}else if(kind.value==="pool"){for(const key of ["Количество","Количество бобов","Количество душ"])delete values[key];if(String(values["Максимум"]??"").trim()==="")delete values["Максимум"];}else{for(const key of ["Количество","Количество бобов","Количество душ","Текущий запас","Максимум"])delete values[key];}
@@ -1101,3 +1131,4 @@ setInterval(sync,350);document.addEventListener("visibilitychange",()=>{if(docum
 if("serviceWorker" in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
 })().catch(error=>{document.querySelector("#paper").textContent="Не удалось открыть Гримуар: "+error.message;});
 </script></body></html>
+
