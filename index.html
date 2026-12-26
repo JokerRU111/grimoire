@@ -63,7 +63,7 @@ function readRecords(){return new Promise((resolve,reject)=>{const request=db.tr
 function writeRecords(records){return new Promise((resolve,reject)=>{const tx=db.transaction("book","readwrite");tx.objectStore("book").put(records,"records");tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
 const initialRecords=await readRecords();
 
-const defaultNames = ["Персонаж","Мана","Заклинания","Алхимия","Экипировка","Кольцо","Кампания","Следующая сессия","История","Статус-эффекты"];
+const defaultNames = ["Персонаж","Мана","Заклинания","Алхимия","Экипировка","Инвентарь","Кампания","Следующая сессия","История","Статус-эффекты"];
 const groups = [
   ["Характеристики","Предыстория"],
   ["Жемчужина","Пуф","Общий запас","Огонь","Вода","Воздух","Земля","Свет","Тьма"],
@@ -90,6 +90,10 @@ let sheet=0,group="",mode="page",editId=null,revision=0;
 const stateId="grimoire-journal-state";
 let journalState=entries.find(entry=>entry.id===stateId)||{id:stateId,sheet:-1,values:{},history:[],effects:{}};
 entries=entries.filter(entry=>entry.id!==stateId);
+if(!initialRecords.length){
+  journalState.groupOverrides={0:["Характеристики"],1:[],2:[],3:[],4:["Экипировано"],5:[...groups[5]],6:[...groups[6]],7:[],8:[],9:[]};
+  revision++;
+}
 const bookThemes={classic:"Классический пергамент",night:"Ночной гримуар",winter:"Зимняя сказка"};
 function normalizeBook(){
   let restoredStats=false;
@@ -103,6 +107,7 @@ function normalizeBook(){
   journalState.history||=[];
   journalState.pageNames||={};
   journalState.customGroups||={};journalState.categoryColors||={};
+  journalState.statOrder||=["Сила","Телосложение","Ловкость","Мудрость","Интеллект","Харизма"];
   journalState.appearance||={theme:"classic",snow:false};
   journalState.removedPages||=[];journalState.bookmarks||=[];if(!journalState.undoStack)journalState.undoStack=journalState.lastUndo?[journalState.lastUndo]:[];delete journalState.lastUndo;
   const builtIn=defaultNames.map((_,i)=>i).filter(i=>!journalState.removedPages.includes(i));
@@ -435,6 +440,23 @@ function statRow(entry){
   const skills=action("Навыки",()=>openAbilities(entry),"skills");if(entry.values["Навыки и пассивные способности"]?.trim())skills.classList.add("has-content");title.append(skills);
   row.append(title,fields);return row;
 }
+function editStatOrder(){
+  const dialog=element("dialog"),form=element("form"),rows=element("div");
+  const order=[...new Set([...(journalState.statOrder||[]).filter(name=>statNames.includes(name)),...statNames])];
+  function draw(){
+    rows.replaceChildren();
+    order.forEach((name,index)=>{
+      const row=element("div");row.className="quick-row";
+      row.append(element("strong",name),action("↑",()=>{if(index){[order[index-1],order[index]]=[order[index],order[index-1]];draw();}}),action("↓",()=>{if(index<order.length-1){[order[index+1],order[index]]=[order[index],order[index+1]];draw();}}));
+      rows.append(row);
+    });
+  }
+  draw();
+  const save=element("button","Сохранить");save.className="primary";
+  form.append(element("h2","Порядок характеристик"),rows,save,action("Отмена",()=>dialog.close()));
+  form.onsubmit=event=>{event.preventDefault();journalState.statOrder=order;changed("Изменён порядок характеристик");dialog.close();render();};
+  dialog.append(form);dialog.addEventListener("close",()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();
+}
 function manaRow(entry){
   const row=element("section"),controls=element("div"),isOverall=entry.sheet===1&&entry.category==="Общий запас";
   row.className="quick-row mana-row";controls.className="mana-controls";
@@ -539,21 +561,23 @@ function cast(entry,feedback,variant){
 function currencyRow(entry){
   const row=element("section"),controls=element("div");
   row.className="quick-row";controls.className="chips";
-  const title=element("div"),amount=element("strong",entry.values["Баланс"]+" г");amount.className="currency-amount";title.append(element("strong",entry.title),amount);
+  const unit=entry.values["Единица"]||"г";
+  const title=element("div"),amount=element("strong",entry.values["Баланс"]+" "+unit);amount.className="currency-amount";title.append(element("strong",entry.title),amount);
   controls.append(action("Отдать",()=>currencyDialog(entry,false)),action("Получить",()=>currencyDialog(entry,true)));
   controls.append(action("🔧",()=>edit(entry)));if(!isProtectedEntry(entry))controls.append(deleteControl(entry));row.append(title,controls);return row;
 }
 function currencyDialog(entry,receive){
   const title=receive?"Получить":"Отдать",dialog=element("dialog"),form=element("form");
-  const input=numeric("Сумма в граммах","",0),feedback=element("p"),submit=element("button","Применить");
+  const unit=entry.values["Единица"]||"г",label="Сумма в "+unit;
+  const input=numeric(label,"",0),feedback=element("p"),submit=element("button","Применить");
   input.min="1";input.required=true;feedback.setAttribute("role","status");
-  form.append(element("h2",title),labeled("Сумма в граммах",input),feedback,submit,action("Отмена",()=>dialog.close()));
+  form.append(element("h2",title),labeled(label,input),feedback,submit,action("Отмена",()=>dialog.close()));
   form.onsubmit=event=>{
     event.preventDefault();
     const amount=validated(input.value,1),balance=validated(entry.values["Баланс"],0);
-    if(amount===null||balance===null){feedback.textContent="Укажи целое число граммов.";return;}
+    if(amount===null||balance===null){feedback.textContent="Укажи целое число.";return;}
     const next=receive?balance+amount:balance-amount;
-    if(next<0){feedback.textContent="Недостаточно валюты. Остаток: "+balance+" г.";return;}
+    if(next<0){feedback.textContent="Недостаточно валюты. Остаток: "+balance+" "+unit+".";return;}
     if(!Number.isSafeInteger(next)){feedback.textContent="Сумма слишком велика.";return;}
     entry.values["Баланс"]=String(next);dialog.close();changed();render();
   };
@@ -643,7 +667,7 @@ function potionRow(entry){
 
 
 function sellable(entry){
-  return entry.sheet===4||(entry.sheet===5&&entry.category!=="Валюта")||(entry.sheet===3&&entry.category==="Зелья в запасе");
+  return entry.kind!=="money"&&entry.values["Баланс"]===undefined&&(entry.sheet===4||(entry.sheet===5&&entry.category!=="Валюта")||(entry.sheet===3&&entry.category==="Зелья в запасе"));
 }
 function sellControl(entry){
   const button=action("Продать",()=>sellItem(entry),"sell-line");
@@ -681,7 +705,7 @@ function sellItem(entry){
   document.body.append(dialog);dialog.showModal();input.focus();
 }
 
-function isProtectedEntry(entry){return entry.sheet===0&&entry.category==="Характеристики"&&statNames.includes(entry.title)||entry.sheet===5&&entry.category==="Валюта"&&entry.title==="Солонка Земли"&&entry.values["Баланс"]!==undefined;}
+function isProtectedEntry(entry){return entry.sheet===0&&entry.category==="Характеристики"&&statNames.includes(entry.title);}
 function entryActions(entry){const row=element("div");row.className="entry-actions";if(sellable(entry))row.append(sellControl(entry));row.append(action("🔧",()=>edit(entry)));if(!isProtectedEntry(entry))row.append(deleteControl(entry));return row;}
 function deleteControl(entry){
   const button=action("×",()=>confirmDeletion(entry),"delete-line");
@@ -810,6 +834,7 @@ function paintElement(node,category,kind,labelNode){
 function showEntries(list,target){
   if(!list.length){const empty=element("p",mode==="search"?"Ничего не найдено.":"На этом листе пока нет записей.");empty.className="muted";target.append(empty);}
   for(const entry of list){
+    if(entry.kind==="money"||entry.values["Баланс"]!==undefined){target.append(currencyRow(entry));continue;}
     if(entry.kind==="effect"){target.append(effectItemRow(entry));continue;}
     if(entry.sheet===6&&entry.title==="Очки доблести"&&entry.values["Очки"]!==undefined){target.append(valorRow(entry));continue;}
     if(entry.sheet===5&&entry.category==="Расходуемые"&&entry.kind!=="pool"&&(entry.values["Количество"]!==undefined||entry.values["Количество бобов"]!==undefined)){
@@ -819,7 +844,6 @@ function showEntries(list,target){
     if(entry.sheet===5&&entry.values["Количество душ"]!==undefined){target.append(itemCounter(entry,"Количество душ",true));continue;}
     if(entry===findSyringe()){target.append(syringeCard(entry));continue;}
     if(entry.sheet===5&&entry.category==="Зелья в запасе"&&entry.kind!=="pool"&&entry.values["Количество"]!==undefined){target.append(potionRow(entry));continue;}
-    if(entry.sheet===5&&entry.category==="Валюта"&&entry.values["Баланс"]!==undefined){target.append(currencyRow(entry));continue;}
     if(entry.kind==="count"&&entry.values["Количество"]!==undefined){target.append(itemCounter(entry,"Количество",true));continue;}
     if(entry.kind==="pool"&&entry.values["Текущий запас"]!==undefined){target.append(manaRow(entry));continue;}
     if(entry.sheet===0&&entry.category==="Характеристики"&&statNames.includes(entry.title)&&entry.values["Значение"]!==undefined){
@@ -868,7 +892,7 @@ function render(){
   mode="page";editId=null;setup(pageName(sheet));updateUndo();
   if(sheet===8){historyPage();return;}
   if(sheet===9){const armor=armorSummary();if(armor)paper.append(armor);paper.append(activeEffects(),resistancesPage());return;}
-  if(sheet===0)paper.append(characterHeader());
+  if(sheet===0)paper.append(characterHeader(),action("↕ Порядок характеристик",editStatOrder));
 
   if(sheet===3)paper.append(alchemyTop());
   const chips=element("div");chips.className="chips";
@@ -883,6 +907,7 @@ function render(){
   if(group){const settings=action(journalState.appearance.theme==="winter"?"❄":"⚙",()=>manageCategory(false),"category-settings");settings.setAttribute("aria-label","Настроить категорию");settings.title="Настроить категорию";categoryBar.append(settings);}
   paper.append(categoryBar,action("+ Запись",()=>edit(),"add-control"));
   const visible=entries.filter(entry=>entry.sheet===sheet&&(!group||entry.category===group)&&!(sheet===3&&(entry.category==="Проверки"||entry.title==="Ингредиенты")));
+  if(sheet===0){const order=journalState.statOrder||statNames;visible.sort((a,b)=>{const aIndex=a.category==="Характеристики"?order.indexOf(a.title):-1,bIndex=b.category==="Характеристики"?order.indexOf(b.title):-1;return (aIndex<0?order.length:aIndex)-(bIndex<0?order.length:bIndex);});}
   if(sheet===1&&!group){
     const rank=entry=>entry.category==="Жемчужина"?0:entry.category==="Пуф"?1:entry.category==="Общий запас"?2:3;
     visible.sort((a,b)=>rank(a)-rank(b));
@@ -1014,12 +1039,13 @@ function edit(original){
   mode="edit";editId=original?.id;setup(original?"Редактирование":"Новая запись");
   const form=element("form"),title=element("input"),category=element("select"),body=element("div");
   const page=original?.sheet??sheet,values={...original?.values},images=[...original?.images||[]];
+  if(values["Состав и свойства"]){values["Заметки"]=[values["Заметки"],values["Состав и свойства"]].filter(Boolean).join("\n\n");delete values["Состав и свойства"];}
   const countKey=original?.id==="kotakhotabych-63"||original?.values["Количество бобов"]!==undefined?"Количество бобов":original?.id==="kotakhotabych-69"||original?.values["Количество душ"]!==undefined?"Количество душ":"Количество";
-  const kind=element("select");for(const [value,label] of [["note","Обычная запись"],["count","Количество"],["pool","Текущий / максимум"],["resistance","Сопротивление"],["effect","Эффект"]]){const option=element("option",label);option.value=value;kind.append(option);}
-  kind.value=original?.kind||(original?.values["Текущий запас"]!==undefined?"pool":original?.values["Количество"]!==undefined||original?.values["Количество бобов"]!==undefined||original?.values["Количество душ"]!==undefined?"count":"note");kind.onchange=renderFields;
+  const kind=element("select");for(const [value,label] of [["note","Обычная запись"],["count","Количество"],["pool","Текущий / максимум"],["money","Деньги"],["resistance","Сопротивление"],["effect","Эффект"]]){const option=element("option",label);option.value=value;kind.append(option);}
+  kind.value=original?.values["Баланс"]!==undefined?"money":original?.kind||(original?.values["Текущий запас"]!==undefined?"pool":original?.values["Количество"]!==undefined||original?.values["Количество бобов"]!==undefined||original?.values["Количество душ"]!==undefined?"count":"note");kind.onchange=renderFields;
   title.required=true;title.value=original?.title||"";
   const categories=pageGroups(page);
-  if(page>=defaultNames.length)categories.unshift("");
+  if(page>=defaultNames.length||!categories.length)categories.unshift("");
   if(original?.category&&!categories.includes(original.category))categories.push(original.category);
   for(const name of categories){const option=element("option",name||"Без категории");option.value=name;category.append(option);}
    category.setAttribute("aria-label","Категория");category.value=original?.category??(categories.includes(group)?group:categories[0]??"");
@@ -1036,6 +1062,12 @@ function edit(original){
        body.append(labeled("Бонус брони",armor));
      }
     if(kind.value==="resistance"){const type=element("input");type.value=values["Тип сопротивления"]||"";type.oninput=()=>{values["Тип сопротивления"]=type.value;};body.append(labeled("Тип сопротивления",type));const input=numeric("Сопротивление, %",values["Сопротивление, %"]??"0",0);input.max="100";input.oninput=()=>{values["Сопротивление, %"]=input.value;};body.append(labeled("Сопротивление, %",input));}
+     if(kind.value==="money"){
+       const balance=numeric("Баланс",values["Баланс"]??"0",0),unit=element("input");
+       unit.value=values["Единица"]??"г";
+       balance.oninput=()=>{values["Баланс"]=balance.value;};unit.oninput=()=>{values["Единица"]=unit.value;};
+       body.append(labeled("Баланс",balance),labeled("Единица",unit));
+     }
     if((original&&isSpellBracelet(original))||(page===4&&/^Браслет с кольцом$/i.test(title.value.trim()))){
       const percent=numeric(spellBonusField,values[spellBonusField]??braceletBonus(original),0);
       percent.max="100";percent.required=true;
@@ -1051,7 +1083,7 @@ function edit(original){
       type.onchange=()=>{values["Тип ингредиентов"]=type.value;};
       body.append(labeled("Тип ингредиентов",type));
     }
-     for(const key of new Set([...fields(page,category.value).filter(key=>!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key)),"Состав и свойства",...Object.keys(values).filter(key=>values[key]&&key!=="Бонус брони"&&key!=="Тип ингредиентов"&&key!=="Режим восстановления"&&key!=="Эффект"&&key!==spellBonusField&&key!=="Сопротивление, %"&&key!=="Тип сопротивления"&&!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key))])){
+     for(const key of new Set([...fields(page,category.value).filter(key=>!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key)),"Заметки",...Object.keys(values).filter(key=>values[key]&&key!=="Состав и свойства"&&key!=="Баланс"&&key!=="Бонус брони"&&key!=="Тип ингредиентов"&&key!=="Режим восстановления"&&key!=="Эффект"&&key!==spellBonusField&&key!=="Сопротивление, %"&&key!=="Тип сопротивления"&&!["Количество","Количество бобов","Количество душ","Текущий запас","Максимум","Единица"].includes(key))])){
       const input=element("textarea");input.value=values[key]||"";input.oninput=()=>{values[key]=input.value;};body.append(labeled(key,input));
     }
   }
@@ -1084,6 +1116,11 @@ function edit(original){
       values["Собрано"]=String(gathered);values["Варки"]=String(remaining);
     }
     if(kind.value==="resistance"){const percent=validated(String(values["Сопротивление, %"]??"0"),0);if(percent===null||percent>100){byId("status").textContent="Укажи сопротивление от 0 до 100%.";return;}values["Сопротивление, %"]=String(percent);}
+    if(kind.value==="money"){
+      const balance=validated(String(values["Баланс"]??"0"),0),unit=String(values["Единица"]??"г").trim();
+      if(balance===null||!unit){byId("status").textContent="Укажи баланс целым числом и единицу валюты.";return;}
+      values["Баланс"]=String(balance);values["Единица"]=unit;
+    }else delete values["Баланс"];
      if(kind.value==="effect"||page===4&&category.value==="Экипировано"){
        const raw=String(values["Бонус брони"]??"").trim();
        if(raw){const amount=validated(raw,0);if(amount===null){byId("status").textContent="Бонус брони должен быть целым числом от нуля.";return;}values["Бонус брони"]=String(amount);}
