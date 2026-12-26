@@ -92,6 +92,13 @@ let journalState=entries.find(entry=>entry.id===stateId)||{id:stateId,sheet:-1,v
 entries=entries.filter(entry=>entry.id!==stateId);
 const bookThemes={classic:"Классический пергамент",night:"Ночной гримуар",winter:"Зимняя сказка"};
 function normalizeBook(){
+  let restoredStats=false;
+  for(const starter of freshRecords.slice(0,6)){
+    if(entries.some(entry=>entry.sheet===0&&entry.category==="Характеристики"&&entry.title===starter.title&&entry.values?.["Значение"]!==undefined))continue;
+    const id=entries.some(entry=>entry.id===starter.id)?"restored-"+starter.id:starter.id;
+    entries.push({...starter,id,values:{...starter.values}});
+    restoredStats=true;
+  }
   journalState.effects||={};
   journalState.history||=[];
   journalState.pageNames||={};
@@ -110,8 +117,9 @@ function normalizeBook(){
       if(score!==null)entry.values["Модификатор"]=String(statModifier(score));
     }
   }
+  return restoredStats;
 }
-normalizeBook();
+if(normalizeBook())revision++;
 function pageName(index){return journalState.pageNames[index]||defaultNames[index];}
 function pageOrder(){return journalState.pageOrder;}
 function pagePosition(index){return pageOrder().indexOf(index);}
@@ -179,7 +187,7 @@ window.bookTakeFileRequest=()=>{const request=fileRequest;fileRequest=null;retur
 window.bookFileStatus=message=>{byId("status").textContent=message;};
 window.bookRestore=records=>{
   journalState=records.find(entry=>entry.id===stateId)||{id:stateId,sheet:-1,values:{},history:[],effects:{}};
-  entries=records.filter(entry=>entry.id!==stateId);normalizeBook();group="";before=historySnapshot();committed=stateSnapshot();applyAppearance();render();
+  entries=records.filter(entry=>entry.id!==stateId);if(normalizeBook())revision++;group="";before=historySnapshot();committed=stateSnapshot();applyAppearance();render();
 };
 function setSpellEffect(spell){
   if(spell.category==="Огонь"&&/^(?:Огненный )?Доспех$/i.test(spell.title))return setArmorEffect("fire")?" · броня +3":"";
@@ -1125,7 +1133,7 @@ function backupValid(data){return data&&data.format==="grimoire-backup"&&Array.i
 function exportBackup(records){const stamp=new Date().toISOString().slice(0,10),blob=new Blob([JSON.stringify({format:"grimoire-backup",records})],{type:"application/json"}),url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download="Grimoire-backup-"+stamp+".json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);window.bookFileStatus("Резервная копия скачана.");}
 function importBackup(){picker.value="";picker.click();}
 window.grimoirePickBackup=importBackup;window.grimoireExportBackup=()=>exportBackup(JSON.parse(window.bookSnapshot()).entries);
-picker.onchange=async()=>{const file=picker.files?.[0];if(!file)return;try{const data=JSON.parse(await file.text());if(!backupValid(data))throw new Error("Выбранный файл не является копией Гримуара.");await writeRecords(data.records);window.bookRestore(data.records);savedRevision=JSON.parse(window.bookSnapshot()).revision;window.bookFileStatus("Резервная копия восстановлена.");}catch(error){window.bookFileStatus("Не удалось восстановить: "+error.message);}};
+picker.onchange=async()=>{const file=picker.files?.[0];if(!file)return;try{const data=JSON.parse(await file.text());if(!backupValid(data))throw new Error("Выбранный файл не является копией Гримуара.");window.bookRestore(data.records);const snapshot=JSON.parse(window.bookSnapshot());await writeRecords(snapshot.entries);savedRevision=snapshot.revision;window.bookFileStatus("Резервная копия восстановлена.");}catch(error){window.bookFileStatus("Не удалось восстановить: "+error.message);}};
 async function sync(){if(busy)return;busy=true;try{const snapshot=JSON.parse(window.bookSnapshot());if(snapshot.revision!==savedRevision){await writeRecords(snapshot.entries);savedRevision=snapshot.revision;window.bookSaved(savedRevision,false);}const request=window.bookTakeFileRequest();if(request==="export")exportBackup(snapshot.entries);if(request==="restore")importBackup();}catch(error){window.bookFileStatus("Не удалось сохранить: "+error.message);}finally{busy=false;}}
 setInterval(sync,350);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")sync();});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
